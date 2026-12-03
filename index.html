@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Photos">
+<title>Photos</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  .layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: 0; transition: opacity 1.5s ease; }
+  .layer.on { opacity: 1; }
+  .bg { position: absolute; top: -40px; right: -40px; bottom: -40px; left: -40px;
+        background-size: cover; background-position: center;
+        -webkit-filter: blur(30px) brightness(.5); filter: blur(30px) brightness(.5); }
+  .fg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; }
+  #msg { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex;
+         align-items: center; justify-content: center; text-align: center; padding: 20px;
+         color: #777; font: 22px -apple-system, Helvetica, sans-serif; }
+  body.night .layer, body.night #msg { display: none; }
+  #dbg { position: absolute; left: 8px; bottom: 8px; z-index: 5; display: none; padding: 6px 10px;
+         background: rgba(0,0,0,.7); color: #ff0; font: 16px -apple-system, Helvetica, sans-serif; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div class="layer" id="a"><div class="bg"></div><img class="fg" alt=""></div>
+<div class="layer" id="b"><div class="bg"></div><img class="fg" alt=""></div>
+<div id="msg">En attente des photos…</div>
+<div id="dbg"></div>
+
+<script>
+// ===== Réglages =====
+var CONFIG = {
+  DUREE_PHOTO_S: 20,   // secondes d'affichage par photo
+  ACTU_MIN: 5,         // vérification des nouvelles photos toutes les X minutes
+  NUIT_DEBUT: 22,      // écran noir à partir de 22 h…
+  NUIT_FIN: 8,         // …jusqu'à 8 h
+  TAILLE: 1400         // largeur des images téléchargées (px) : plus petit = moins de données
+};
+// ====================
+
+var all = [], known = {}, fresh = [], queue = [], first = true;
+var cur = 0, timer = null, running = false, night = null;
+var DEBUG = false;
+function dbg(t) {
+  if (!DEBUG) return;
+  var el = document.getElementById('dbg');
+  el.style.display = 'block';
+  el.textContent = t + ' — ' + new Date().toLocaleTimeString('fr-FR');
+}
+// L'adresse du script Google (/exec) est placée après le # de l'adresse de la page
+var API = decodeURIComponent(location.hash.replace(/^#/, ''));
+DEBUG = /[?&]debug=1/.test(location.search);
+if (DEBUG) dbg('Diagnostic actif');
+
+function api(params, ok, ko) {
+  var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+  fetch(API + (API.indexOf('?') < 0 ? '?' : '&') + q, { cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function (d) { if (d.error) throw new Error(d.error); ok(d); })
+    .catch(function (e) { ko(e); });
+}
+
+var layers = [document.getElementById('a'), document.getElementById('b')];
+
+function url(id) { return 'https://drive.google.com/thumbnail?id=' + id + '&sz=w' + CONFIG.TAILLE; }
+
+function shuffle(a) {
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+
+function isNight() {
+  var h = new Date().getHours(), s = CONFIG.NUIT_DEBUT, e = CONFIG.NUIT_FIN;
+  return s > e ? (h >= s || h < e) : (h >= s && h < e);
+}
+
+function refresh() {
+  if (!/^https:\/\/script\.google\.com\//.test(API)) {
+    document.getElementById('msg').textContent = 'Adresse du script manquante après le # dans l\'URL';
+    return;
+  }
+  api({ action: 'list' }, function (d) {
+      var list = d.photos;
+      var ids = list.map(function (p) { return p.id; });
+      var set = {};
+      ids.forEach(function (id) { set[id] = true; });
+      // Les photos qui viennent d'arriver passent en priorité
+      if (!first) ids.forEach(function (id) { if (!known[id]) fresh.push(id); });
+      known = set; all = ids;
+      fresh = fresh.filter(function (id) { return set[id]; });
+      queue = queue.filter(function (id) { return set[id]; });
+      if (first) { first = false; queue = shuffle(ids.slice()); }
+      document.getElementById('msg').style.display = all.length ? 'none' : 'flex';
+      if (all.length && !running && !isNight()) show();
+      dbg(all.length + ' photos, ' + fresh.length + ' nouvelle(s) en attente — vérifié');
+    }, function (err) { dbg('ERREUR : ' + (err && err.message ? err.message : err)); });
+}
+
+function nextId() {
+  if (fresh.length) return fresh.shift();
+  if (!queue.length) queue = shuffle(all.slice());
+  return queue.shift();
+}
+
+function show() {
+  clearTimeout(timer); timer = null;
+  if (isNight() || !all.length) { running = false; return; }
+  running = true;
+  var id = nextId(), img = new Image(), done = false;
+  function go(ok) {
+    if (done) return; done = true;
+    if (ok) {
+      cur = 1 - cur;
+      var L = layers[cur];
+      L.querySelector('.bg').style.backgroundImage = 'url("' + img.src + '")';
+      L.querySelector('.fg').src = img.src;
+      L.className = 'layer on';
+      layers[1 - cur].className = 'layer';
+    }
+    timer = setTimeout(show, ok ? CONFIG.DUREE_PHOTO_S * 1000 : 10000);
+  }
+  var secours = false;
+  img.onload = function () { go(true); };
+  img.onerror = function () {
+    if (secours) return go(false);
+    secours = true;   // 2e essai : l'image passe par le script Google
+    api({ action: 'photo', id: id }, function (d) { img.src = d.data; }, function () { go(false); });
+  };
+  setTimeout(function () { go(false); }, 60000);
+  img.src = url(id);
+}
+
+function tick() {
+  var n = isNight();
+  if (n !== night) {
+    night = n;
+    document.body.className = n ? 'night' : '';
+    if (n) { clearTimeout(timer); timer = null; running = false; } else show();
+  }
+  // Rechargement quotidien à 4 h pour repartir propre
+  var d = new Date();
+  if (d.getHours() === 4 && d.getMinutes() === 0 && performance.now() > 120000) location.reload();
+}
+
+tick();
+refresh();
+setInterval(refresh, CONFIG.ACTU_MIN * 60000);
+// Dès que la page revient à l'écran (après une mise en veille ou un changement d'app),
+// on vérifie tout de suite s'il y a de nouvelles photos
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible') { tick(); refresh(); }
+});
+window.addEventListener('pageshow', function () { tick(); refresh(); });
+setInterval(tick, 60000);
+</script>
+</body>
+</html>
